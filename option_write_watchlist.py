@@ -141,10 +141,13 @@ COLUMNS = [
     Column("Call %", 8, fmt=PCT, formula="{Call Bid ($)}/{Strike ($)}"),
     Column("Call Ann %", 10, fmt=PCT,
            formula="{Call Bid ($)}/{Strike ($)}*365/{DTE}", highlight=True),
+    Column("Call IV %", 9, fmt=PCT),
+    Column("Call OI", 9, fmt=INT),
     Column("Put Bid ($)", 10, fmt=CUR),
     Column("Put %", 8, fmt=PCT, formula="{Put Bid ($)}/{Strike ($)}"),
     Column("Put Ann %", 10, fmt=PCT,
            formula="{Put Bid ($)}/{Strike ($)}*365/{DTE}", highlight=True),
+    Column("Put OI", 9, fmt=INT),
     Column("Low Tgt ($)", 10, fmt=CUR),
     Column("Avg Tgt ($)", 10, fmt=CUR),
     Column("High Tgt ($)", 10, fmt=CUR),
@@ -227,24 +230,21 @@ def pick_expiry(expirations, target: int = TARGET_DTE):
     return best, best_dte
 
 
-def atm_premium(df, spot: float):
-    """At the strike nearest spot: ``(strike, premium)``.
-
-    Falls back to the last traded price when there is no live bid (e.g. the
-    US market is closed).
-    """
+def atm_contract(df, spot: float):
+    """The option contract whose strike is nearest spot, as a row, or ``None``."""
     if df is None or df.empty or math.isnan(spot):
-        return NAN, NAN
-    row = df.loc[(df["strike"] - spot).abs().idxmin()]
-    strike = to_float(row.get("strike"))
+        return None
+    return df.loc[(df["strike"] - spot).abs().idxmin()]
+
+
+def contract_premium(row) -> float:
+    """Live bid, falling back to the last traded price (e.g. market closed)."""
     bid, last = to_float(row.get("bid")), to_float(row.get("lastPrice"))
     if not math.isnan(bid) and bid > 0:
-        prem = bid
-    elif not math.isnan(last) and last > 0:
-        prem = last
-    else:
-        prem = NAN
-    return strike, prem
+        return bid
+    if not math.isnan(last) and last > 0:
+        return last
+    return NAN
 
 
 def fetch_inst_avg_cost(symbol: str, top_n: int = INST_TOP_N) -> float:
@@ -320,15 +320,32 @@ def process_ticker(symbol: str) -> dict:
             if expiry:
                 row["Expiry"], row["DTE"] = expiry, dte
                 chain = ticker.option_chain(expiry)
-                call_strike, call_bid = atm_premium(chain.calls, spot)
-                put_strike, put_bid = atm_premium(chain.puts, spot)
-                strike = call_strike if not math.isnan(call_strike) else put_strike
+                call = atm_contract(chain.calls, spot)
+                put = atm_contract(chain.puts, spot)
+
+                strike = NAN
+                if call is not None:
+                    strike = to_float(call.get("strike"))
+                    prem = contract_premium(call)
+                    if not math.isnan(prem):
+                        row["Call Bid ($)"] = round(prem, 2)
+                    iv = to_float(call.get("impliedVolatility"))
+                    if not math.isnan(iv):
+                        row["Call IV %"] = round(iv, 4)  # fraction; shown as %
+                    oi = to_float(call.get("openInterest"))
+                    if not math.isnan(oi):
+                        row["Call OI"] = int(oi)
+                if put is not None:
+                    if math.isnan(strike):
+                        strike = to_float(put.get("strike"))
+                    prem = contract_premium(put)
+                    if not math.isnan(prem):
+                        row["Put Bid ($)"] = round(prem, 2)
+                    oi = to_float(put.get("openInterest"))
+                    if not math.isnan(oi):
+                        row["Put OI"] = int(oi)
                 if not math.isnan(strike):
                     row["Strike ($)"] = round(strike, 2)
-                if not math.isnan(call_bid):
-                    row["Call Bid ($)"] = round(call_bid, 2)
-                if not math.isnan(put_bid):
-                    row["Put Bid ($)"] = round(put_bid, 2)
     except Exception:
         pass
 
@@ -460,7 +477,8 @@ def build_workbook(rows: list, path: str) -> int:
         "writing OTM collects less). Bid = live bid, or last trade when markets are closed. "
         "Call/Put % = bid ÷ strike (return on collateral); "
         f"Ann % = × 365 ÷ DTE; green = annualized ≥ {TARGET_ANN:.0%}. "
-        "Upside % = avg analyst target vs spot. "
+        "Call IV % = at-the-money implied volatility; OI = open interest "
+        "(contract liquidity). Upside % = avg analyst target vs spot. "
         f"Inst. Avg Cost = mean reported share price across top-{INST_TOP_N} holders' "
         "latest 13F filings (reference level, not cost basis); "
         "Price vs Cost = spot vs that level. "

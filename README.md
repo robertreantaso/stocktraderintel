@@ -8,6 +8,7 @@ help screen tickers for selling (writing) options. For each ticker it collects:
 - company / sector context and spot price
 - the at-the-money strike for the expiry nearest `TARGET_DTE` days out
 - call & put bids, expressed as % of strike and annualized
+- at-the-money implied volatility and open interest (contract liquidity)
 - the analyst target range and implied upside
 - (optional) mean institutional cost from Fintel's top-N 13F holders
 
